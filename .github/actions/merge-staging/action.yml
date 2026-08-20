@@ -1,0 +1,44 @@
+name: Merge staging into main
+description: Best-effort merge of origin/staging into main. Does not fail the job on missing branch, conflicts, or push errors.
+
+outputs:
+  merged:
+    description: true if staging was merged and pushed to main
+    value: ${{ steps.merge.outputs.merged }}
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        ref: main
+
+    - name: Merge staging into main
+      id: merge
+      shell: bash
+      run: |
+        echo "merged=false" >> "$GITHUB_OUTPUT"
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+        if ! git fetch origin staging; then
+          echo "Could not fetch staging; leaving main unchanged."
+          exit 0
+        fi
+
+        git checkout main
+        if ! git merge origin/staging --no-edit; then
+          echo "Merge failed (conflicts or unrelated histories); leaving main unchanged."
+          git merge --abort || true
+          exit 0
+        fi
+
+        if ! git push origin main; then
+          echo "Push failed; leaving remote main unchanged."
+          exit 0
+        fi
+
+        echo "merged=true" >> "$GITHUB_OUTPUT"
+        echo "Merged staging into main."

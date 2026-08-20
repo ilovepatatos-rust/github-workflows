@@ -1,0 +1,29 @@
+name: Check force-wipe window
+description: Whether it is first Thursday 12:00-15:00 America/New_York.
+
+outputs:
+  in_window:
+    description: true if the first-Thursday Eastern window is active
+    value: ${{ steps.check.outputs.in_window }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check first Thursday 12:00-15:00 Eastern
+      id: check
+      shell: bash
+      run: |
+        export TZ=America/New_York
+        dow=$(date +%u)
+        dom=$(date +%d)
+        hour=$(date +%H)
+        echo "ET now: $(date) (dow=$dow dom=$dom hour=$hour)"
+
+        in_window=false
+        if [ "$dow" = "4" ] && [ "$dom" -le 7 ] && { [ "$hour" = "12" ] || [ "$hour" = "13" ] || [ "$hour" = "14" ]; }; then
+          in_window=true
+        else
+          echo "Not first Thursday 12:00-15:00 Eastern."
+        fi
+        echo "in_window=$in_window"
+        echo "in_window=$in_window" >> "$GITHUB_OUTPUT"

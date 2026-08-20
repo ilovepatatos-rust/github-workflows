@@ -1,0 +1,71 @@
+name: Compile staging against production
+description: Check out our staging branch and build it against Facepunch production (main) DLLs, not rust-staging.
+
+inputs:
+  project:
+    description: Repo-relative path to the extension .csproj
+    required: true
+  targets:
+    description: Comma-separated build targets (staging suffixes are stripped)
+    required: true
+  publicize:
+    description: Publicize downloaded assemblies
+    required: false
+    default: 'false'
+
+outputs:
+  compiled:
+    description: true if the staging production build succeeded
+    value: ${{ steps.compiled.outputs.compiled }}
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout staging
+      uses: actions/checkout@v4
+      with:
+        ref: staging
+        fetch-depth: 1
+
+    - name: Parse production targets
+      id: targets
+      uses: $/.github/actions/parse-targets
+      with:
+        targets: ${{ inputs.targets }}
+        channel: production
+
+    - name: Require Facepunch production DLLs
+      shell: pwsh
+      env:
+        DEPS_SCRIPT: ${{ steps.targets.outputs.script }}
+        CONFIGURATIONS: ${{ steps.targets.outputs.configurations }}
+      run: |
+        # Staging source is validated against Facepunch main (prod) assemblies,
+        # not rust-staging. Force wipe assumes FP has already merged their
+        # staging into main; that is what our main will compile against next.
+        if ($env:DEPS_SCRIPT -match 'staging') {
+          throw "Wipe compile must download production DLLs, not staging. Got script '$($env:DEPS_SCRIPT)'."
+        }
+        foreach ($config in @($env:CONFIGURATIONS -split '\|' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+          if ($config -match 'Staging') {
+            throw "Wipe compile must use production MSBuild configurations (e.g. '3. Oxide'), not '$config'."
+          }
+        }
+        Write-Host "OK: production deps '$($env:DEPS_SCRIPT)'; configurations '$($env:CONFIGURATIONS)'."
+
+    - name: Download latest references
+      uses: $/.github/actions/download-dependencies
+      with:
+        script: ${{ steps.targets.outputs.script }}
+        publicize: ${{ inputs.publicize }}
+
+    - name: Build extension
+      uses: $/.github/actions/build-extension
+      with:
+        project: ${{ inputs.project }}
+        configurations: ${{ steps.targets.outputs.configurations }}
+
+    - name: Mark staging compiled
+      id: compiled
+      shell: pwsh
+      run: Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'compiled=true'

@@ -1,0 +1,31 @@
+name: Check staging branch
+description: Whether the current repository has a staging branch.
+
+inputs:
+  github-token:
+    description: Token used to query repository branches
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  has_staging:
+    description: true if the repository has a staging branch
+    value: ${{ steps.check.outputs.has_staging }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check for staging branch
+      id: check
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        has_staging=false
+        if gh api "repos/${GITHUB_REPOSITORY}/branches/staging" --silent; then
+          has_staging=true
+        else
+          echo "No staging branch."
+        fi
+        echo "has_staging=$has_staging"
+        echo "has_staging=$has_staging" >> "$GITHUB_OUTPUT"

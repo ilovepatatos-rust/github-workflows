@@ -1,0 +1,75 @@
+name: Cleanup extra GitHub releases
+description: Delete extra GitHub releases for the current channel only. Staging never touches production vN releases; main never touches staging releases.
+
+inputs:
+  keep_versions:
+    description: Releases to keep for this channel. -1 keeps all; 0 deletes all versioned releases in the channel
+    required: true
+  channel:
+    description: production (vN) or staging (vN-staging). Defaults from github.ref
+    required: false
+    default: ''
+  github-token:
+    description: Token with contents write for gh release delete
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Delete extra versions
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        KEEP_VERSIONS: ${{ inputs.keep_versions }}
+        CHANNEL: ${{ inputs.channel }}
+      run: |
+        $keepCount = [int]$env:KEEP_VERSIONS
+        if ($keepCount -lt 0) {
+          Write-Host "keep_versions=$keepCount; not deleting extra versions."
+          return
+        }
+
+        $channel = "$env:CHANNEL".Trim().ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($channel)) {
+          $channel = if ($env:GITHUB_REF -eq 'refs/heads/staging') { 'staging' } else { 'production' }
+        }
+        if ($channel -notin @('production', 'staging')) {
+          throw "Invalid channel '$channel'. Expected production or staging."
+        }
+
+        $releases = @(gh release list --limit 1000 --json tagName | ConvertFrom-Json)
+        $pattern = if ($channel -eq 'staging') { '^v(\d+)-staging$' } else { '^v(\d+)$' }
+        $versioned = foreach ($release in $releases) {
+          if ($release.tagName -match $pattern) {
+            [pscustomobject]@{ Tag = $release.tagName; N = [int]$Matches[1] }
+          }
+        }
+
+        $keep = @{}
+        if ($channel -eq 'staging') {
+          $keep['latest-staging'] = $true
+        }
+        foreach ($release in ($versioned | Sort-Object N -Descending | Select-Object -First $keepCount)) {
+          $keep[$release.Tag] = $true
+        }
+
+        Write-Host "Cleaning $channel releases; keeping $($keep.Keys -join ', ')."
+        foreach ($release in $releases) {
+          $name = $release.tagName
+          $inChannel = if ($channel -eq 'staging') {
+            $name -eq 'latest-staging' -or $name -match '^v\d+-staging$'
+          } else {
+            $name -match '^v\d+$'
+          }
+          if (-not $inChannel) { continue }
+          if ($keep.ContainsKey($name)) { continue }
+
+          Write-Host "Deleting old $channel release $name"
+          if ($name -match '^v\d+-staging$') {
+            # Keep vN-staging git tags so the next staging number still increments.
+            gh release delete $name --yes
+          } else {
+            gh release delete $name --cleanup-tag --yes
+          }
+        }

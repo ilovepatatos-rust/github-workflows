@@ -1,0 +1,72 @@
+name: Force wipe merge
+
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: Repo-relative path to the extension .csproj (e.g. src/MyExtension/MyExtension.csproj)
+        required: true
+        type: string
+      targets:
+        description: Comma-separated build targets (rust, rust-staging, oxide, oxide-staging, carbon, carbon-staging)
+        required: false
+        type: string
+        default: oxide, carbon
+      publicize:
+        description: Publicize downloaded Rust dependencies before building staging
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      merged:
+        description: Whether staging compiled against latest DLLs and was merged into main
+        value: ${{ jobs.merge.outputs.merged }}
+
+concurrency:
+  group: force-wipe-merge
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      should_promote: ${{ steps.window.outputs.in_window == 'true' && steps.staging.outputs.has_staging == 'true' }}
+    steps:
+    - name: Check wipe window
+      id: window
+      uses: $/.github/actions/check-force-wipe
+
+    - name: Check staging branch
+      id: staging
+      uses: $/.github/actions/check-staging-branch
+
+  build-staging:
+    needs: gate
+    if: needs.gate.outputs.should_promote == 'true'
+    continue-on-error: true
+    runs-on: windows-latest
+    outputs:
+      compiled: ${{ steps.compile.outputs.compiled }}
+    steps:
+    - name: Compile staging against production
+      id: compile
+      uses: $/.github/actions/compile-staging-production
+      with:
+        project: ${{ inputs.project }}
+        targets: ${{ inputs.targets }}
+        publicize: ${{ inputs.publicize }}
+
+  merge:
+    needs: [gate, build-staging]
+    if: needs.gate.outputs.should_promote == 'true' && needs.build-staging.outputs.compiled == 'true'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+    steps:
+    - name: Merge staging into main
+      id: merge
+      uses: $/.github/actions/merge-staging

@@ -1,0 +1,39 @@
+name: Download Rust dependencies
+description: Run the repo's download-dependencies.ps1 bootstrap (Oxide/Carbon game references).
+
+inputs:
+  script:
+    description: Toolkit script name (e.g. rust+oxide+carbon or rust-staging+oxide+carbon)
+    required: true
+  publicize:
+    description: Publicize downloaded assemblies
+    required: false
+    default: 'false'
+  server-platform:
+    description: Windows, Linux, or All
+    required: false
+    default: Windows
+  github-token:
+    description: Token used to download rust-dependencies releases
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Download references
+      shell: pwsh
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        PUBLICIZE: ${{ inputs.publicize }}
+        DEPS_SCRIPT: ${{ inputs.script }}
+        SERVER_PLATFORM: ${{ inputs.server-platform }}
+      run: |
+        $entry = Join-Path $env:GITHUB_WORKSPACE 'download-dependencies.ps1'
+        if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) {
+          throw "download-dependencies.ps1 was not found at '$entry'."
+        }
+        $publicize = [System.Convert]::ToBoolean($env:PUBLICIZE)
+        & $entry -Script $env:DEPS_SCRIPT -ServerPlatform $env:SERVER_PLATFORM -Publicize:$publicize
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

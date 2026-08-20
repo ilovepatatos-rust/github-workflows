@@ -1,0 +1,33 @@
+name: Build extension
+description: Restore and build the extension csproj for each selected MSBuild configuration on Windows.
+
+inputs:
+  project:
+    description: Repo-relative path to the extension .csproj
+    required: true
+  configurations:
+    description: Pipe-separated MSBuild configuration names (from parse-targets)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Setup MSBuild Path
+      uses: microsoft/setup-msbuild@v2
+
+    - name: Restore and Build
+      shell: pwsh
+      env:
+        PROJECT: ${{ inputs.project }}
+        CONFIGURATIONS: ${{ inputs.configurations }}
+      run: |
+        $project = $env:PROJECT.Trim().Trim('"')
+        $configs = @($env:CONFIGURATIONS -split '\|' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($configs.Count -eq 0) {
+          throw "configurations is required."
+        }
+        foreach ($config in $configs) {
+          Write-Host "Building '$project' -p:Configuration=$config -p:Platform=Windows"
+          & msbuild $project -t:restore,Build "-p:Configuration=$config" -p:Platform=Windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }

@@ -1,0 +1,98 @@
+name: Publish extension GitHub release
+description: Tag and upload Oxide/Carbon DLLs as a production vN release or rolling latest-staging.
+
+inputs:
+  project:
+    description: Repo-relative path to the extension .csproj
+    required: true
+  asset:
+    description: Comma-separated DLL file names to publish (e.g. Oxide.Ext.MyExtension.dll, Carbon.Ext.MyExtension.dll)
+    required: true
+  configurations:
+    description: Pipe-separated MSBuild configuration names whose output folders are searched for assets
+    required: true
+  github-token:
+    description: Token with contents write for gh release create
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Create Release
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PROJECT: ${{ inputs.project }}
+        ASSET: ${{ inputs.asset }}
+        CONFIGURATIONS: ${{ inputs.configurations }}
+      run: |
+        $csproj = $env:PROJECT.Trim().Trim('"') -replace '/', '\'
+        if ([string]::IsNullOrWhiteSpace($csproj) -or [IO.Path]::IsPathRooted($csproj) -or $csproj -match '(^|\\)\.\.(\\|$)' -or $csproj -notmatch '\.csproj$') {
+          throw "Invalid project '$($env:PROJECT)'. Expected a repo-relative .csproj path such as src/MyExtension/MyExtension.csproj."
+        }
+
+        $projectDir = Split-Path -Parent $csproj
+        $binRoot = if ([string]::IsNullOrWhiteSpace($projectDir)) { $env:GITHUB_WORKSPACE } else { Join-Path $env:GITHUB_WORKSPACE $projectDir }
+
+        git fetch --tags --force
+        $isStaging = $env:GITHUB_REF -eq 'refs/heads/staging'
+        $tags = @(git tag -l)
+        $pattern = if ($isStaging) { '^v(\d+)-staging$' } else { '^v(\d+)$' }
+        $numbers = foreach ($tagName in $tags) {
+          if ($tagName -match $pattern) { [int]$Matches[1] }
+        }
+        $max = ($numbers | Measure-Object -Maximum).Maximum
+        $next = if ($null -eq $max) { 1 } else { $max + 1 }
+        $tag = if ($isStaging) { "v$next-staging" } else { "v$next" }
+
+        $configs = @($env:CONFIGURATIONS -split '\|' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($configs.Count -eq 0) {
+          throw "configurations is required."
+        }
+        $searchDirs = @(
+          foreach ($config in $configs) {
+            Join-Path $binRoot "bin\Windows\$config\net48"
+          }
+        )
+        $names = @($env:ASSET -split '[,;\r\n]+' | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ })
+        if ($names.Count -eq 0) {
+          throw "asset is required. Pass one or more DLL file names, comma-separated."
+        }
+
+        $assets = @(
+          foreach ($name in $names) {
+            $fileName = [IO.Path]::GetFileName($name)
+            if ([string]::IsNullOrWhiteSpace($fileName) -or $fileName -ne $name.Replace('/', '\').Trim('\') -or $fileName -match '[\\/]' -or $fileName -eq '..' -or $fileName -eq '.') {
+              throw "Invalid asset name '$name'. Pass a file name only, not a path."
+            }
+            $matches = @(
+              foreach ($dir in $searchDirs) {
+                $candidate = Join-Path $dir $fileName
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) { $candidate }
+              }
+            )
+            if ($matches.Count -eq 0) {
+              throw "Asset '$fileName' was not found in: $($searchDirs -join ', ')."
+            }
+            if ($matches.Count -gt 1) {
+              throw "Asset '$fileName' was found in more than one output folder: $($matches -join ', ')."
+            }
+            $matches[0]
+          }
+        )
+
+        if ($isStaging) {
+          # Versioned staging tags stay in git for numbering; GitHub only keeps latest-staging.
+          git tag $tag
+          git push origin $tag
+          gh release view latest-staging *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release delete latest-staging --cleanup-tag --yes
+          }
+          gh release create latest-staging @assets --prerelease --title "Staging (latest)" --notes "Currently $tag"
+        } else {
+          gh release create $tag @assets --latest --title $tag
+        }
+
+        Write-Host "Published $tag"

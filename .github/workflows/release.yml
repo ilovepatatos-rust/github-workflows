@@ -1,0 +1,97 @@
+name: Create Release
+
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: Repo-relative path to the extension .csproj (e.g. src/MyExtension/MyExtension.csproj)
+        required: true
+        type: string
+      asset:
+        description: Comma-separated DLL file names to publish (e.g. Oxide.Ext.MyExtension.dll, Carbon.Ext.MyExtension.dll)
+        required: true
+        type: string
+      targets:
+        description: Comma-separated build targets (rust, rust-staging, oxide, oxide-staging, carbon, carbon-staging)
+        required: false
+        type: string
+        default: oxide, carbon
+      publicize:
+        description: Publicize downloaded Rust dependencies before building
+        required: false
+        type: boolean
+        default: false
+      keep_versions:
+        description: Production releases to keep after publish. -1 keeps all; 3 keeps the latest three plus latest-staging
+        required: false
+        type: number
+        default: 3
+
+permissions:
+  contents: write
+
+jobs:
+  force-wipe-merge:
+    if: github.ref == 'refs/heads/main'
+    continue-on-error: true
+    uses: $/.github/workflows/force-wipe-merge.yml
+    with:
+      project: ${{ inputs.project }}
+      targets: ${{ inputs.targets }}
+      publicize: ${{ inputs.publicize }}
+    secrets: inherit
+    permissions:
+      contents: write
+
+  build:
+    needs: force-wipe-merge
+    if: |
+      always() && !cancelled() &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging')
+    runs-on: windows-latest
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        ref: ${{ needs.force-wipe-merge.outputs.merged == 'true' && 'main' || github.sha }}
+
+    - name: Parse targets
+      id: targets
+      uses: $/.github/actions/parse-targets
+      with:
+        targets: ${{ inputs.targets }}
+        channel: auto
+
+    - name: Download references
+      uses: $/.github/actions/download-dependencies
+      with:
+        script: ${{ steps.targets.outputs.script }}
+        publicize: ${{ inputs.publicize }}
+
+    - name: Build extension
+      uses: $/.github/actions/build-extension
+      with:
+        project: ${{ inputs.project }}
+        configurations: ${{ steps.targets.outputs.configurations }}
+
+    - name: Publish release
+      uses: $/.github/actions/publish-release
+      with:
+        project: ${{ inputs.project }}
+        asset: ${{ inputs.asset }}
+        configurations: ${{ steps.targets.outputs.configurations }}
+
+  cleanup:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' && inputs.keep_versions >= 0 }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - name: Delete extra versions
+      uses: $/.github/actions/cleanup-releases
+      with:
+        keep_versions: ${{ inputs.keep_versions }}
+        channel: ${{ github.ref == 'refs/heads/staging' && 'staging' || 'production' }}

@@ -1,0 +1,117 @@
+name: Parse build targets
+description: Resolve rust/oxide/carbon target names into a deps script and MSBuild configurations.
+
+inputs:
+  targets:
+    description: Comma-separated targets (rust, rust-staging, oxide, oxide-staging, carbon, carbon-staging)
+    required: true
+  channel:
+    description: auto (follow github.ref), production (strip -staging), staging (force -staging), or literal
+    required: false
+    default: auto
+
+outputs:
+  script:
+    description: download-dependencies.ps1 -Script value
+    value: ${{ steps.parse.outputs.script }}
+  configurations:
+    description: Pipe-separated MSBuild configuration names
+    value: ${{ steps.parse.outputs.configurations }}
+  targets:
+    description: Pipe-separated resolved target names
+    value: ${{ steps.parse.outputs.targets }}
+
+runs:
+  using: composite
+  steps:
+    - name: Parse targets
+      id: parse
+      shell: pwsh
+      env:
+        TARGETS: ${{ inputs.targets }}
+        CHANNEL_MODE: ${{ inputs.channel }}
+      run: |
+        $valid = @('rust', 'rust-staging', 'oxide', 'oxide-staging', 'carbon', 'carbon-staging')
+        $configByTarget = @{
+          'rust' = '1. Main'
+          'rust-staging' = '2. Staging'
+          'oxide' = '3. Oxide'
+          'oxide-staging' = '4. Oxide Staging'
+          'carbon' = '5. Carbon'
+          'carbon-staging' = '6. Carbon Staging'
+        }
+
+        $mode = "$env:CHANNEL_MODE".Trim().ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($mode)) { $mode = 'auto' }
+        if ($mode -notin @('auto', 'production', 'staging', 'literal')) {
+          throw "Invalid channel '$mode'. Expected auto, production, staging, or literal."
+        }
+
+        $seen = @{}
+        $parsed = foreach ($part in @($env:TARGETS -split '[,;\r\n]+')) {
+          $name = $part.Trim().ToLowerInvariant()
+          if ([string]::IsNullOrWhiteSpace($name)) { continue }
+          if ($name -notin $valid) {
+            throw "Unknown target '$($part.Trim())'. Expected one or more of: $($valid -join ', ')."
+          }
+          if ($seen.ContainsKey($name)) { continue }
+          $seen[$name] = $true
+          $name
+        }
+        if (@($parsed).Count -eq 0) {
+          throw "targets is required. Pass one or more of: $($valid -join ', ')."
+        }
+
+        $resolved = foreach ($target in $parsed) {
+          switch ($mode) {
+            'literal' { $target }
+            'production' { $target -replace '-staging$', '' }
+            'staging' { if ($target -match '-staging$') { $target } else { "$target-staging" } }
+            'auto' {
+              if ($env:GITHUB_REF -eq 'refs/heads/staging' -and $target -notmatch '-staging$') {
+                "$target-staging"
+              } else {
+                $target
+              }
+            }
+          }
+        }
+
+        $seenResolved = @{}
+        $resolved = @(
+          foreach ($target in $resolved) {
+            if ($seenResolved.ContainsKey($target)) { continue }
+            $seenResolved[$target] = $true
+            $target
+          }
+        )
+
+        $hasProduction = $false
+        $hasStagingChannel = $false
+        $hasOxide = $false
+        $hasCarbon = $false
+        foreach ($target in $resolved) {
+          if ($target -match '-staging$') { $hasStagingChannel = $true } else { $hasProduction = $true }
+          if ($target -match '^oxide') { $hasOxide = $true }
+          if ($target -match '^carbon') { $hasCarbon = $true }
+        }
+
+        if ($hasProduction -and $hasStagingChannel) {
+          $script = 'all'
+        } else {
+          $prefix = if ($hasStagingChannel) { 'rust-staging' } else { 'rust' }
+          if ($hasOxide -and $hasCarbon) { $script = "$prefix+oxide+carbon" }
+          elseif ($hasOxide) { $script = "$prefix+oxide" }
+          elseif ($hasCarbon) { $script = "$prefix+carbon" }
+          else { $script = $prefix }
+        }
+
+        $configurations = foreach ($target in $resolved) { $configByTarget[$target] }
+
+        Write-Host "Resolved targets: $($resolved -join ', ')"
+        Write-Host "Deps script: $script"
+        Write-Host "MSBuild configurations: $($configurations -join ' | ')"
+
+        Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "script=$script"
+        Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "configurations=$($configurations -join '|')"
+        Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "targets=$($resolved -join '|')"
