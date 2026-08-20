@@ -21,9 +21,11 @@ runs:
       shell: pwsh
       env:
         GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
         KEEP_VERSIONS: ${{ inputs.keep_versions }}
         CHANNEL: ${{ inputs.channel }}
       run: |
+        $ErrorActionPreference = 'Stop'
         $keepCount = [int]$env:KEEP_VERSIONS
         if ($keepCount -lt 0) {
           Write-Host "keep_versions=$keepCount; not deleting extra versions."
@@ -38,13 +40,21 @@ runs:
           throw "Invalid channel '$channel'. Expected production or staging."
         }
 
-        $releases = @(gh release list --limit 1000 --json tagName | ConvertFrom-Json)
-        $pattern = if ($channel -eq 'staging') { '^v(\d+)-staging$' } else { '^v(\d+)$' }
-        $versioned = foreach ($release in $releases) {
-          if ($release.tagName -match $pattern) {
-            [pscustomobject]@{ Tag = $release.tagName; N = [int]$Matches[1] }
-          }
+        if ([string]::IsNullOrWhiteSpace($env:GH_REPO)) {
+          throw "GH_REPO is not set; cannot list releases without a checkout or repository."
         }
+
+        $releases = gh release list --repo $env:GH_REPO --limit 1000 --json tagName | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw "gh release list failed." }
+        $releases = @($releases)
+        $pattern = if ($channel -eq 'staging') { '^v(\d+)-staging$' } else { '^v(\d+)$' }
+        $versioned = @(
+          foreach ($release in $releases) {
+            if ($release.tagName -match $pattern) {
+              [pscustomobject]@{ Tag = $release.tagName; N = [int]$Matches[1] }
+            }
+          }
+        )
 
         $keep = @{}
         if ($channel -eq 'staging') {
@@ -54,7 +64,8 @@ runs:
           $keep[$release.Tag] = $true
         }
 
-        Write-Host "Cleaning $channel releases; keeping $($keep.Keys -join ', ')."
+        $kept = @($keep.Keys)
+        Write-Host "Cleaning $channel releases in $($env:GH_REPO); keeping $(if ($kept.Count) { $kept -join ', ' } else { '(none)' })."
         foreach ($release in $releases) {
           $name = $release.tagName
           $inChannel = if ($channel -eq 'staging') {
@@ -68,8 +79,9 @@ runs:
           Write-Host "Deleting old $channel release $name"
           if ($name -match '^v\d+-staging$') {
             # Keep vN-staging git tags so the next staging number still increments.
-            gh release delete $name --yes
+            gh release delete $name --repo $env:GH_REPO --yes
           } else {
-            gh release delete $name --cleanup-tag --yes
+            gh release delete $name --repo $env:GH_REPO --cleanup-tag --yes
           }
+          if ($LASTEXITCODE -ne 0) { throw "gh release delete $name failed." }
         }
