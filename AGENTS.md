@@ -9,9 +9,8 @@ Shared GitHub Actions and reusable workflows for Rust extension repos (Oxide/Car
   - `force-wipe-merge.yml` — first-Thursday Eastern window: compile **our `staging` source** against **Facepunch production (main) DLLs**, then merge into `main`
 - `.github/actions/` — composite actions; workflows should stay thin job graphs
 
-Nested `uses:` inside this repo must use `$/.github/...` so callers pin one commit and inner actions resolve to **this** repo, not the consumer.
-
-Do not use `./.github/...` from a reusable workflow: that path is the **caller’s** repo.
+- Nested `uses:` for **composite actions** inside this repo: `$/.github/actions/...` (same commit as the running workflow).
+- Nested **reusable workflows**: `owner/repo/.github/workflows/file.yml@ref` (e.g. `@main`). `$/` is not reliable here; `continue-on-error` is not allowed on a job that `uses:` a workflow.
 
 ## Consumer contract
 
@@ -70,7 +69,7 @@ Deps scripts are composed as `rust` / `rust-staging` plus `+oxide` / `+carbon` a
 
 ## Release / wipe behavior
 
-- Publish and cleanup must succeed independently of wipe. Wipe jobs use `continue-on-error`; the main build uses `always() && !cancelled()`.
+- Publish and cleanup must succeed independently of wipe. A job that **calls** a reusable workflow cannot set `continue-on-error` (GitHub rejects the file). Inner wipe jobs (`build-staging`, `merge`) already use `continue-on-error`. The main build uses `always() && !cancelled()` so it still runs if wipe fails.
 - Wipe merge is skipped if there is no `staging` branch or the window is inactive.
 - **Wipe compile uses Facepunch main DLLs.** Assumption: Facepunch has merged their staging into main. `compile-staging-production` checks out *our* staging, downloads `rust+oxide+carbon` (never `rust-staging+…`), and builds production configurations. If that fails, `staging` is not merged and `main` is still rebuilt against those same prod DLLs.
 - Merge runs only when `compiled == true`.
@@ -91,4 +90,5 @@ Deps scripts are composed as `rust` / `rust-staging` plus `+oxide` / `+carbon` a
 
 - Infer publish asset names from the `.csproj` file name
 - Fail the production release because wipe/merge failed
-- Call nested workflows/actions with `owner/repo/...@main` from inside this repo if `$/` will keep them on the same commit
+- Put `continue-on-error` on a job that `uses:` a reusable workflow
+- Use `./.github/workflows/...` from a reusable workflow called by another repo (that path is the **caller’s** tree)

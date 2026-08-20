@@ -33,8 +33,7 @@ permissions:
 jobs:
   force-wipe-merge:
     if: github.ref == 'refs/heads/main'
-    continue-on-error: true
-    uses: $/.github/workflows/force-wipe-merge.yml
+    uses: ilovepatatos-rust/github-workflows/.github/workflows/force-wipe-merge.yml@main
     with:
       project: ${{ inputs.project }}
       targets: ${{ inputs.targets }}
